@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- passband between the two calipers -->
+    <path android:fillColor="#33FFFFFF" android:pathData="M45,34h18v44h-18z" />
+    <!-- faint harmonic -->
+    <path android:strokeColor="#66FFFFFF" android:strokeWidth="2.5" android:strokeLineCap="round"
+        android:pathData="M30,79 C46,78 60,74 68,64 C74,57 78,50 81,46" />
+    <!-- rising chirp -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="5" android:strokeLineCap="round"
+        android:pathData="M27,70 C43,69 56,62 63,50 C68,41 72,33 79,27" />
+    <!-- caliper lines -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2.5" android:pathData="M45,34V80 M63,34V80" />
+    <!-- caliper grips -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M41.5,26h7a1.5,1.5 0,0 1,1.5 1.5v8a1.5,1.5 0,0 1,-1.5 1.5h-7a1.5,1.5 0,0 1,-1.5 -1.5v-8a1.5,1.5 0,0 1,1.5 -1.5z M59.5,26h7a1.5,1.5 0,0 1,1.5 1.5v8a1.5,1.5 0,0 1,-1.5 1.5h-7a1.5,1.5 0,0 1,-1.5 -1.5v-8a1.5,1.5 0,0 1,1.5 -1.5z" />
+</vector>

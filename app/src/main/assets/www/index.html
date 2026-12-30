@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0a0e13">
+<title>Sound Observatory</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header>
+  <h1>Sound Observatory</h1>
+  <span class="stat"><span class="dot" id="liveDot"></span><span id="statTxt">idle</span></span>
+</header>
+
+<div id="app">
+  <div id="left">
+    <div id="scope">
+      <canvas id="spec"></canvas>
+      <canvas id="over"></canvas>
+      <div id="hint"><b>Tap Start</b> to open the microphone.<br>Pinch or scroll to zoom frequency, drag to pan.<br>Add filters, then drag their lines.</div>
+      <div id="readout"></div>
+    </div>
+    <div id="transport">
+      <button class="tbtn primary" id="bStart">Start</button>
+      <button class="tbtn" id="bListen" aria-pressed="false" title="Play processed audio to headphones">Listen</button>
+      <button class="tbtn rec" id="bRec" aria-pressed="false">● Rec <span id="recTime"></span></button>
+      <button class="tbtn" id="bFreeze" aria-pressed="false">Freeze</button>
+      <button class="tbtn" id="bView" aria-pressed="false" title="Show the input or the processed output">View: In</button>
+    </div>
+  </div>
+
+  <div id="drawer">
+    <div id="tabs" role="tablist">
+      <button class="tab" role="tab" data-t="filters" aria-selected="true">Filters</button>
+      <button class="tab" role="tab" data-t="shift" aria-selected="false">Shift</button>
+      <button class="tab" role="tab" data-t="rec" aria-selected="false">Record</button>
+      <button class="tab" role="tab" data-t="source" aria-selected="false">Source</button>
+      <button class="tab" role="tab" data-t="display" aria-selected="false">Display</button>
+    </div>
+
+    <div class="pane" data-p="filters">
+      <div class="row">
+        <button class="btn accent" data-add="bp">+ Band-pass</button>
+        <button class="btn accent" data-add="notch">+ Notch</button>
+        <button class="btn accent" data-add="hp">+ High-pass</button>
+        <button class="btn accent" data-add="lp">+ Low-pass</button>
+      </div>
+      <div class="flist" id="flist"></div>
+      <div class="editor" id="editor" hidden></div>
+      <p class="note">Filters run in order, top to bottom, before the shifter. Drag a line's grip on the scope to move one edge; drag the diamond between a band's lines to move the whole band. Pinch to zoom in for fine notches.</p>
+    </div>
+
+    <div class="pane" data-p="shift" hidden>
+      <div class="shiftbig" id="shiftBig">0 <small>Hz</small></div>
+      <div class="row"><input type="range" id="shiftRange" min="-24000" max="12000" step="10" value="0" aria-label="Frequency shift"></div>
+      <div class="row">
+        <button class="btn sm" data-sn="-1000">−1k</button><button class="btn sm" data-sn="-100">−100</button><button class="btn sm" data-sn="-10">−10</button>
+        <input type="number" id="shiftNum" step="1" value="0" aria-label="Shift in hertz">
+        <button class="btn sm" data-sn="10">+10</button><button class="btn sm" data-sn="100">+100</button><button class="btn sm" data-sn="1000">+1k</button>
+      </div>
+      <div class="row">
+        <button class="btn sm" data-sp="0">Off</button><button class="btn sm" data-sp="-5000">−5k</button><button class="btn sm" data-sp="-10000">−10k</button><button class="btn sm" data-sp="-15000">−15k</button><button class="btn sm" data-sp="-18000">−18k</button>
+      </div>
+      <div class="section">
+        <h3>Land the selected band</h3>
+        <div class="row"><label for="landAt">Lower edge to</label><input type="number" id="landAt" value="300" step="50"><span class="val" style="min-width:auto">Hz</span><button class="btn accent" id="bLand">Apply</button></div>
+        <p class="note" id="landNote">Select a band-pass filter first. This sets the shift so the band's lower edge lands where you can hear it.</p>
+      </div>
+      <p class="note">This is a <b>linear frequency shift</b> (single-sideband), not pitch shifting: every component moves by the same number of hertz, so a 19.5 kHz chirp with −18 kHz becomes 1.5 kHz. Anything below the shift amount crosses 0 Hz and folds back as noise, so band-pass first, then shift.</p>
+    </div>
+
+    <div class="pane" data-p="rec" hidden>
+      <div class="row"><label for="recSrc">Record</label>
+        <select id="recSrc" class="grow"><option value="out">What you hear (filtered + shifted)</option><option value="in">Raw input</option></select></div>
+      <div class="rlist" id="rlist"><div class="empty">No recordings yet. Press ● Rec.</div></div>
+      <p class="note">Recordings are 16-bit mono WAV at the device sample rate. They are kept only until the app closes, so save or share the ones you want. Saved files go to <b>Music/Sound Observatory</b>.</p>
+    </div>
+
+    <div class="pane" data-p="source" hidden>
+      <div class="section">
+        <h3>Input</h3>
+        <div class="row"><select id="inDev" class="grow" aria-label="Input device"><option value="">Default microphone</option></select><button class="btn" id="bMic">Use</button></div>
+        <div class="row"><label for="fileIn">Or a file</label><input type="file" id="fileIn" accept="audio/*" class="grow"></div>
+        <div class="row"><label for="inGainR">Input gain</label><input type="range" id="inGainR" min="-12" max="36" step="1" value="0"><span class="val" id="inGainV">0 dB</span></div>
+      </div>
+      <div class="section" id="outSec" hidden>
+        <h3>Output</h3>
+        <div class="row"><select id="outDev" class="grow" aria-label="Output device"></select></div>
+      </div>
+      <div class="section">
+        <h3>Volume</h3>
+        <div class="row"><label for="volR">Listen level</label><input type="range" id="volR" min="-30" max="18" step="1" value="0"><span class="val" id="volV">0 dB</span></div>
+        <p class="note">A limiter sits before the output so a loud transient can't spike your ears, but start low.</p>
+      </div>
+      <div class="section" id="nativeInfo" hidden>
+        <h3>Microphones Android sees</h3>
+        <ul class="note" id="nativeInputs" style="padding-left:18px;margin:0"></ul>
+        <p class="note" id="nativeRate"></p>
+      </div>
+      <p class="note" id="srNote"></p>
+      <p class="note"><b>Bluetooth:</b> using a Bluetooth headset's mic switches it to call mode (about 16 kHz sample rate, both ways). Pair a wired or USB-C mic with Bluetooth earbuds, or a Bluetooth mic with wired headphones. The phone's built-in mic plus wired headphones gives the widest range.</p>
+    </div>
+
+    <div class="pane" data-p="display" hidden>
+      <div class="row"><label for="fftSel">FFT size</label>
+        <select id="fftSel"><option>2048</option><option>4096</option><option selected>8192</option><option>16384</option><option>32768</option></select>
+        <span class="val" id="fftV"></span></div>
+      <div class="row"><label for="floorR">Floor</label><input type="range" id="floorR" min="-140" max="-40" step="1" value="-110"><span class="val" id="floorV"></span></div>
+      <div class="row"><label for="ceilR">Ceiling</label><input type="range" id="ceilR" min="-60" max="0" step="1" value="-20"><span class="val" id="ceilV"></span></div>
+      <div class="row"><label for="smR">Smoothing</label><input type="range" id="smR" min="0" max="0.9" step="0.05" value="0"><span class="val" id="smV"></span></div>
+      <div class="row"><label for="spdSel">Scroll</label>
+        <select id="spdSel"><option value="1">1 row / frame</option><option value="2">1 row / 2 frames</option><option value="4">1 row / 4 frames</option></select></div>
+      <div class="row"><button class="btn" id="bFit">Show full range</button><button class="btn" id="bZoomSel">Zoom to selected filter</button></div>
+      <p class="note">Larger FFTs resolve finer detail in frequency (for narrow notches) but smear fast sounds in time.</p>
+    </div>
+  </div>
+</div>
+
+<script src="js/app.js"></script>
+</body>
+</html>
