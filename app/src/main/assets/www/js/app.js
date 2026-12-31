@@ -21,6 +21,8 @@ const S={
   rec:{on:false,chunks:[],t0:0,list:[],n:0},
   nyq:24000,fft:store.get('fft',8192),floor:store.get('floor',-110),ceil:store.get('ceil',-20),smooth:store.get('smooth',0),speed:1,
   vlo:Math.log(20),vhi:Math.log(24000),
+  buffer:store.get('buffer','playback'),guard:store.get('guard',true),
+  fileBuf:null,fileName:'',dropTotal:0,dropTimes:[],
 };
 S.filters.forEach(f=>{f.nodes=null});
 let nextId=S.filters.reduce((m,f)=>Math.max(m,f.id),0)+1;
@@ -30,10 +32,15 @@ const savedView=store.get('view',null);if(savedView){S.vlo=savedView[0];S.vhi=sa
 /* ---------- audio graph ---------- */
 async function ensureCtx(){
   if(S.ctx){if(S.ctx.state!=='running')await S.ctx.resume();return}
-  const ctx=new AudioContext({latencyHint:'interactive'});S.ctx=ctx;S.nyq=ctx.sampleRate/2;
+  // 'playback' asks Android for larger audio buffers: more delay, far fewer dropouts (vital with Bluetooth).
+  const ctx=new AudioContext({latencyHint:S.buffer});S.ctx=ctx;S.nyq=ctx.sampleRate/2;
   await ctx.audioWorklet.addModule('js/dsp-worklet.js');
   const N=S.nodes;
   N.inGain=new GainNode(ctx,{channelCount:1,channelCountMode:'explicit',channelInterpretation:'speakers'});
+  N.cond=new AudioWorkletNode(ctx,'conditioner',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});
+  N.inGain.connect(N.cond);
+  N.cond.port.onmessage=e=>{const d=e.data-S.dropTotal;S.dropTotal=e.data;const t=performance.now();for(let i=0;i<d&&i<50;i++)S.dropTimes.push(t)};
+  S.dropTotal=0;S.dropTimes=[];
   N.analyser=new AnalyserNode(ctx,{fftSize:S.fft,smoothingTimeConstant:S.smooth,minDecibels:S.floor,maxDecibels:S.ceil});
   N.shifter=new AudioWorkletNode(ctx,'shifter',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});
   N.outGain=new GainNode(ctx,{gain:dbToG(+$('#volR').value)});
@@ -52,20 +59,26 @@ async function ensureCtx(){
   clampView();buildColMap();resetHistory();
   $('#srNote').innerHTML=`Running at <b>${ctx.sampleRate/1000} kHz</b>, so the highest frequency this device can capture is <b>${fmtHzLong(S.nyq)}</b>. Many phone mics roll off before that; ultrasound like bat calls needs a dedicated ultrasonic USB mic.`;
   $('#shiftRange').min=-Math.round(S.nyq);$('#shiftRange').max=Math.round(S.nyq/2);
+  showLatency();
   setupOutputs();
+}
+function showLatency(){
+  const c=S.ctx;if(!c)return;
+  const base=(c.baseLatency||0)*1000,out=(c.outputLatency||0)*1000;
+  $('#latNote').textContent=`Current buffering: ${base.toFixed(0)} ms in the audio engine`+(out?` + ${out.toFixed(0)} ms to the output`:'')+`. Changing the buffer restarts audio.`;
 }
 function dbToG(db){return Math.pow(10,db/20)}
 function wire(){
   const N=S.nodes;if(!N.inGain)return;
-  N.inGain.disconnect();
+  N.cond.disconnect();
   S.filters.forEach(f=>{if(f.nodes)f.nodes.forEach(n=>n.disconnect());f.nodes=null});
   try{N.limiter.disconnect(N.analyser)}catch(e){}
   try{N.limiter.disconnect(N.tap)}catch(e){}
-  let cur=N.inGain;
+  let cur=N.cond;
   for(const f of S.filters){if(!f.on)continue;f.nodes=makeNodes(f);for(const n of f.nodes){cur.connect(n);cur=n}}
   cur.connect(N.shifter);
-  (S.viewOut?N.limiter:N.inGain).connect(N.analyser);
-  (($('#recSrc').value==='in')?N.inGain:N.limiter).connect(N.tap);
+  (S.viewOut?N.limiter:N.cond).connect(N.analyser);
+  (($('#recSrc').value==='in')?N.cond:N.limiter).connect(N.tap);
 }
 function qList(f){return BW[f.order]||BW[4]}
 function makeNodes(f){
@@ -99,6 +112,7 @@ async function startMic(){
       :'Microphone access failed ('+e.message+'). The page must be served over https or localhost, and the microphone must be allowed.');
     return}
   S.src=S.ctx.createMediaStreamSource(S.stream);S.src.connect(S.nodes.inGain);
+  startRouteWatch();
   const tr=S.stream.getAudioTracks()[0];
   setRunning(true,tr?tr.label||'microphone':'microphone');
   listDevices();
@@ -107,14 +121,32 @@ async function startFile(file){
   await ensureCtx();stopSource();
   try{
     const buf=await S.ctx.decodeAudioData(await file.arrayBuffer());
-    const s=new AudioBufferSourceNode(S.ctx,{buffer:buf,loop:true});s.connect(S.nodes.inGain);s.start();S.fileSrc=s;
-    setRunning(true,file.name+' (loop)');
+    S.fileBuf=buf;S.fileName=file.name;playBuffer();
   }catch(e){showError('Could not decode that file ('+(e.message||e)+'). Try a WAV, MP3, M4A, OGG or FLAC file.')}
+}
+function playBuffer(){
+  const s=new AudioBufferSourceNode(S.ctx,{buffer:S.fileBuf,loop:true});s.connect(S.nodes.inGain);s.start();S.fileSrc=s;
+  setRunning(true,S.fileName+' (loop)');
+}
+/* Tear down and rebuild the audio engine (needed to change the buffer size), then resume the same source. */
+async function rebuildAudio(){
+  if(!S.ctx)return;
+  const hadMic=!!S.stream,hadFile=!!S.fileSrc,was=S.running;
+  if(S.rec.on)toggleRec();
+  stopSource();
+  try{await S.ctx.close()}catch(e){}
+  S.ctx=null;S.ready=false;S.nodes={};S.filters.forEach(f=>{f.nodes=null});
+  await ensureCtx();
+  S.nodes.mon.gain.value=S.listen?1:0;
+  if(was&&hadMic)await startMic();
+  else if(was&&hadFile&&S.fileBuf)playBuffer();
+  else setRunning(false);
 }
 function stopSource(){
   if(S.src){S.src.disconnect();S.src=null}
   if(S.stream){S.stream.getTracks().forEach(t=>t.stop());S.stream=null}
   if(S.fileSrc){try{S.fileSrc.stop()}catch(e){}S.fileSrc.disconnect();S.fileSrc=null}
+  stopRouteWatch();
 }
 function setRunning(on,label){
   S.running=on;S.label=label;$('#bStart').textContent=on?'Stop':'Start';$('#bStart').classList.toggle('primary',!on);
@@ -122,6 +154,23 @@ function setRunning(on,label){
   setStat(on?label:'idle');$('#hint').hidden=on||S.hist.count>0;
   if(NATIVE)try{AndroidBridge.keepAwake(on)}catch(e){}
 }
+/* Android may flip audio into call mode when the mic opens, which drags Bluetooth earbuds into
+   low-quality, glitch-prone headset mode. While the mic runs, check every 2 s and switch back. */
+let routeTimer=null;
+function startRouteWatch(){
+  if(!NATIVE)return;stopRouteWatch();
+  const check=()=>{
+    try{
+      if(S.guard)AndroidBridge.keepMediaMode();
+      const st=JSON.parse(AndroidBridge.audioStatus());
+      const rec=st.recordings[0];
+      $('#routeNote').innerHTML=(rec?`Recording from <b>${esc(rec.device)}</b> · ${esc(rec.source)} · ${rec.rate/1000} kHz`:'Recording route not reported')+
+        `<br>Audio mode: <b>${esc(st.mode)}</b>`+(st.comm?` · call audio routed to ${esc(st.comm)}`:'');
+    }catch(e){}
+  };
+  check();setTimeout(check,600);routeTimer=setInterval(check,2000);
+}
+function stopRouteWatch(){if(routeTimer){clearInterval(routeTimer);routeTimer=null}}
 function showError(msg){
   const h=$('#hint');h.hidden=false;h.innerHTML='<b>'+esc(msg)+'</b>';
   selectTab('source');
@@ -299,7 +348,10 @@ function updateLandNote(){
 
 /* ---------- spectrogram ---------- */
 const spec=$('#spec'),over=$('#over'),sctx=spec.getContext('2d'),octx=over.getContext('2d');
-let W=0,H=0,PR=1,OPR=1,cssW=0,cssH=0,colB=null,LUT=null,rowImg=null;
+let W=0,H=0,PR=1,OPR=1,cssW=0,cssH=0,colB=null,LUT=null,rowImg=null,head=0;
+// Waterfall rows go into an offscreen ring buffer; each frame writes one row and blits two slices,
+// instead of copying the whole visible canvas onto itself.
+const ring=document.createElement('canvas'),rctx=ring.getContext('2d');
 S.hist={rows:[],count:0,max:1600};
 function buildLUT(){
   const stops=[[0,[4,7,11]],[0.18,[18,22,58]],[0.38,[38,64,128]],[0.55,[24,138,150]],[0.72,[150,190,90]],[0.86,[242,178,76]],[1,[255,248,230]]];
@@ -311,10 +363,11 @@ function buildLUT(){
 }
 function resize(){
   const r=$('#scope').getBoundingClientRect();cssW=r.width;cssH=r.height;
-  PR=Math.min(window.devicePixelRatio||1,1.5);OPR=Math.min(window.devicePixelRatio||1,3);
-  W=Math.max(1,Math.round(cssW*PR));H=Math.max(1,Math.round(cssH*PR));
-  spec.width=W;spec.height=H;over.width=Math.round(cssW*OPR);over.height=Math.round(cssH*OPR);
-  rowImg=sctx.createImageData(W,1);buildColMap();redrawAll();drawOver();
+  PR=Math.min(window.devicePixelRatio||1,1.5);OPR=Math.min(window.devicePixelRatio||1,2);
+  // full detail across (frequency), one row per CSS pixel down (time)
+  W=Math.max(1,Math.round(cssW*PR));H=Math.max(1,Math.round(cssH));
+  spec.width=W;spec.height=H;ring.width=W;ring.height=H;over.width=Math.round(cssW*OPR);over.height=Math.round(cssH*OPR);
+  rowImg=rctx.createImageData(W,1);buildColMap();redrawAll();drawOver();
 }
 function buildColMap(){
   if(!W)return;colB=new Int32Array(W*2);
@@ -325,7 +378,11 @@ function buildColMap(){
     colB[2*x]=clamp(b0,0,nb-1);colB[2*x+1]=clamp(b1,0,nb-1);
   }
 }
-function resetHistory(){S.hist.rows=[];S.hist.count=0;sctx.fillStyle='#04070b';sctx.fillRect(0,0,W,H)}
+function resetHistory(){S.hist.rows=[];S.hist.count=0;head=0;rctx.fillStyle='#04070b';rctx.fillRect(0,0,W,H);sctx.fillStyle='#04070b';sctx.fillRect(0,0,W,H)}
+function blit(){
+  if(H-head>0)sctx.drawImage(ring,0,head,W,H-head,0,0,W,H-head);
+  if(head>0)sctx.drawImage(ring,0,0,W,head,0,H-head,W,head);
+}
 function paintRow(row,data,off){
   const d32=new Uint32Array(data.buffer,data.byteOffset+off*4,W);
   for(let x=0;x<W;x++){const b0=colB[2*x],b1=colB[2*x+1];let m=row[b0];for(let b=b0+1;b<=b1;b++)if(row[b]>m)m=row[b];d32[x]=LUT[m]}
@@ -335,18 +392,20 @@ function redrawAll(){
   const img=sctx.createImageData(W,H),rows=S.hist.rows,n=Math.min(rows.length,H);
   const bg=LUT[0];new Uint32Array(img.data.buffer).fill(bg);
   for(let y=0;y<n;y++)paintRow(rows[y],img.data,y*W);
-  sctx.putImageData(img,0,0);
+  rctx.putImageData(img,0,0);head=0;blit();
 }
-let frameN=0,peak=null,redrawPending=false;
+let frameN=0,peak=null,redrawPending=false,overPending=false,uiPending=false;
 function tick(){
   requestAnimationFrame(tick);
-  if(redrawPending){redrawPending=false;buildColMap();redrawAll();drawOver()}
+  if(redrawPending){redrawPending=false;buildColMap();redrawAll();overPending=true}
+  if(uiPending){uiPending=false;renderFilters()}
+  if(overPending){overPending=false;drawOverNow()}
   if(!S.ready||!S.running||S.frozen||!colB)return;
   if(++frameN%S.speed)return;
   const A=S.nodes.analyser;if(S.bins.length!==A.frequencyBinCount)S.bins=new Uint8Array(A.frequencyBinCount);
   A.getByteFrequencyData(S.bins);
   const row=S.bins.slice(0);const H_=S.hist;H_.rows.unshift(row);if(H_.rows.length>H_.max)H_.rows.length=H_.max;H_.count++;
-  sctx.drawImage(spec,0,0,W,H-1,0,1,W,H-1);paintRow(row,rowImg.data,0);sctx.putImageData(rowImg,0,0);
+  head=(head-1+H)%H;paintRow(row,rowImg.data,0);rctx.putImageData(rowImg,0,head);blit();
   // peak within view
   const b0=colB[0],b1=colB[2*W-1];let pm=0,pb=-1;for(let b=Math.max(1,b0);b<=b1;b++)if(row[b]>pm){pm=row[b];pb=b}
   peak=pb>0&&pm>30?pb*(S.nyq*2)/S.fft:null;
@@ -355,7 +414,9 @@ function tick(){
 let pointerF=null;
 function updateReadout(){
   const binHz=(S.nyq*2)/S.fft;
-  $('#readout').innerHTML=(pointerF?`cursor ${fmtHzLong(pointerF)}<br>`:'')+(peak?`peak ${fmtHzLong(peak)}<br>`:'')+`${fmtHz(Math.exp(S.vlo))}–${fmtHz(Math.exp(S.vhi))} Hz · ${binHz.toFixed(2)} Hz/bin`;
+  const now=performance.now();while(S.dropTimes.length&&now-S.dropTimes[0]>30000)S.dropTimes.shift();
+  const dr=S.dropTimes.length?`<span style="color:var(--rec)">${S.dropTimes.length} dropout${S.dropTimes.length>1?'s':''} in 30 s</span><br>`:'';
+  $('#readout').innerHTML=dr+(pointerF?`cursor ${fmtHzLong(pointerF)}<br>`:'')+(peak?`peak ${fmtHzLong(peak)}<br>`:'')+`${fmtHz(Math.exp(S.vlo))}–${fmtHz(Math.exp(S.vhi))} Hz · ${binHz.toFixed(2)} Hz/bin`;
 }
 
 /* ---------- view ---------- */
@@ -385,7 +446,8 @@ function fmtTick(f,step){
   if(step&&f>=1000&&step<1000){const dp=Math.max(0,Math.ceil(-Math.log10(step/1000)));return (f/1000).toFixed(dp)+'k'}
   return fmtHz(f);
 }
-function drawOver(){
+function drawOver(){overPending=true}
+function drawOverNow(){
   const c=octx,w=cssW,h=cssH;c.setTransform(OPR,0,0,OPR,0,0);c.clearRect(0,0,w,h);
   const AX=22;
   // filters
@@ -456,7 +518,7 @@ over.addEventListener('pointermove',e=>{
     const f=drag.f,L=xToL(x);pointerF=Math.exp(L);
     if(drag.k==='mid'){const d=L-drag.L0;f.a=Math.exp(drag.a0+d);f.b=Math.exp(drag.b0+d);fixF(f)}
     else{f[drag.k]=Math.exp(L);fixF(f);if(f.b!=null&&drag.k==='a'&&f.a===f.b-0.05){} }
-    updateNodes(f);renderFilters();drawOver();updateReadout();
+    updateNodes(f);uiPending=true;drawOver();updateReadout();
   }else if(drag.kind==='pan'){
     const span=drag.span;setView(drag.L0-span*x/cssW,drag.L0-span*x/cssW+span);pointerF=Math.exp(xToL(x));
   }else if(drag.kind==='pinch'){
@@ -508,6 +570,8 @@ function dispSet(){
 }
 ['#floorR','#ceilR','#smR'].forEach(id=>$(id).oninput=dispSet);
 $('#spdSel').onchange=e=>S.speed=+e.target.value;
+$('#bufSel').onchange=async e=>{S.buffer=e.target.value;store.set('buffer',S.buffer);if(S.ctx){flash('Restarting audio…');await rebuildAudio()}};
+$('#guardChk').onchange=e=>{S.guard=e.target.checked;store.set('guard',S.guard);if(S.guard&&NATIVE&&S.stream)try{AndroidBridge.keepMediaMode()}catch(err){}};
 $('#bFit').onclick=()=>setView(Math.log(20),Math.log(S.nyq));
 $('#bZoomSel').onclick=()=>{const f=selF();if(f)zoomTo(f);else flash('No filter selected')};
 let flashT;function flash(t){setStat(t);clearTimeout(flashT);flashT=setTimeout(()=>setStat(S.running?(S.label||'live'):'idle'),2200)}
@@ -516,6 +580,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.ctx&&S.
 if(navigator.mediaDevices&&navigator.mediaDevices.addEventListener)navigator.mediaDevices.addEventListener('devicechange',listDevices);
 
 /* ---------- init ---------- */
+$('#bufSel').value=S.buffer;$('#guardChk').checked=S.guard;if(NATIVE)$('#guardRow').hidden=false;
 $('#fftSel').value=S.fft;$('#floorR').value=S.floor;$('#ceilR').value=S.ceil;$('#smR').value=S.smooth;
 dispSet();showFft();buildLUT();setShift(S.shift);renderFilters();
 new ResizeObserver(resize).observe($('#scope'));

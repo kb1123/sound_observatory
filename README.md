@@ -29,6 +29,8 @@ Once the signing secrets are set (see [Signing](#signing)), every build uses the
 
 **Bluetooth.** Using a Bluetooth headset's microphone forces it into call mode, which limits both directions to roughly 16 kHz. Pair a wired or USB-C mic with Bluetooth earbuds, or a Bluetooth mic with wired headphones.
 
+**Choppy audio.** Dark horizontal stripes across the whole spectrogram mean audio is missing at the source, and the readout counts them as dropouts. In the Source tab, keep *Audio buffer* on **Stable** (the default) and leave *Keep Bluetooth earbuds in music mode* on. The Source tab also shows which microphone, input type and sample rate Android is actually using, and whether the phone has slipped into call mode. Short gaps are patched automatically so they don't click.
+
 **Screen.** The screen stays on while a source is running. Android stops apps from using the microphone in the background, so keep the app open while you observe. Back sends the app to the background without discarding unsaved takes.
 
 ## How it's built

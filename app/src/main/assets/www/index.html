@@ -89,6 +89,14 @@
         <div class="row"><select id="outDev" class="grow" aria-label="Output device"></select></div>
       </div>
       <div class="section">
+        <h3>Stability</h3>
+        <div class="row"><label for="bufSel">Audio buffer</label>
+          <select id="bufSel" class="grow"><option value="playback">Stable (best for Bluetooth)</option><option value="balanced">Balanced</option><option value="interactive">Lowest delay</option></select></div>
+        <div class="row" id="guardRow" hidden><label class="grow" for="guardChk" style="display:flex;gap:10px;align-items:center;color:var(--fg);min-width:0"><input type="checkbox" id="guardChk" checked style="width:20px;height:20px;accent-color:var(--accent)">Keep Bluetooth earbuds in music mode while the mic is on</label></div>
+        <p class="note" id="latNote">Stable adds a little delay but rides out hiccups. If the readout on the spectrogram reports dropouts, stay on Stable.</p>
+        <p class="note" id="routeNote"></p>
+      </div>
+      <div class="section">
         <h3>Volume</h3>
         <div class="row"><label for="volR">Listen level</label><input type="range" id="volR" min="-30" max="18" step="1" value="0"><span class="val" id="volV">0 dB</span></div>
         <p class="note">A limiter sits before the output so a loud transient can't spike your ears, but start low.</p>

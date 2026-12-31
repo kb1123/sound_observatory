@@ -7,6 +7,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.media.AudioRecordingConfiguration;
+import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -196,6 +198,83 @@ public class NativeBridge {
         }
     }
 
+    /**
+     * Opening the mic can leave the system in call mode (MODE_IN_COMMUNICATION), which moves
+     * Bluetooth earbuds from high-quality A2DP to the narrow, glitch-prone headset link. Put the
+     * phone back in normal media mode and release any call routing.
+     */
+    @JavascriptInterface
+    public void keepMediaMode() {
+        activity.runOnUiThread(() -> {
+            try {
+                AudioManager am = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+                if (am.getMode() != AudioManager.MODE_NORMAL) am.setMode(AudioManager.MODE_NORMAL);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    if (am.getCommunicationDevice() != null) am.clearCommunicationDevice();
+                } else if (am.isBluetoothScoOn()) {
+                    am.stopBluetoothSco();
+                    am.setBluetoothScoOn(false);
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "keepMediaMode", e);
+            }
+        });
+    }
+
+    /** What Android is really doing: audio mode, call routing, and this app's active recordings. */
+    @JavascriptInterface
+    public String audioStatus() {
+        JSONObject o = new JSONObject();
+        try {
+            AudioManager am = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+            o.put("mode", modeName(am.getMode()));
+            String comm = "";
+            if (Build.VERSION.SDK_INT >= 31) {
+                AudioDeviceInfo cd = am.getCommunicationDevice();
+                if (cd != null && cd.getType() != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) comm = typeName(cd.getType());
+            } else if (am.isBluetoothScoOn()) {
+                comm = "Bluetooth headset link";
+            }
+            o.put("comm", comm);
+            JSONArray recs = new JSONArray();
+            for (AudioRecordingConfiguration c : am.getActiveRecordingConfigurations()) {
+                JSONObject r = new JSONObject();
+                AudioDeviceInfo d = c.getAudioDevice();
+                String product = d == null || d.getProductName() == null ? "" : d.getProductName().toString();
+                r.put("device", d == null ? "unknown input" : typeName(d.getType()) + (product.isEmpty() ? "" : " (" + product + ")"));
+                r.put("source", sourceName(c.getClientAudioSource()));
+                r.put("rate", c.getFormat().getSampleRate());
+                recs.put(r);
+            }
+            o.put("recordings", recs);
+        } catch (Exception e) {
+            Log.e(TAG, "audioStatus", e);
+        }
+        return o.toString();
+    }
+
+    private static String modeName(int m) {
+        switch (m) {
+            case AudioManager.MODE_NORMAL: return "normal (media)";
+            case AudioManager.MODE_IN_COMMUNICATION: return "call mode";
+            case AudioManager.MODE_IN_CALL: return "phone call";
+            case AudioManager.MODE_RINGTONE: return "ringing";
+            default: return "mode " + m;
+        }
+    }
+
+    private static String sourceName(int s) {
+        switch (s) {
+            case MediaRecorder.AudioSource.MIC: return "plain mic";
+            case MediaRecorder.AudioSource.CAMCORDER: return "camcorder mic";
+            case MediaRecorder.AudioSource.VOICE_RECOGNITION: return "voice-recognition mic (light processing)";
+            case MediaRecorder.AudioSource.VOICE_COMMUNICATION: return "call mic (noise suppression on)";
+            case MediaRecorder.AudioSource.UNPROCESSED: return "unprocessed mic";
+            case MediaRecorder.AudioSource.VOICE_PERFORMANCE: return "performance mic";
+            default: return "source " + s;
+        }
+    }
+
     private static String typeName(int t) {
         switch (t) {
             case AudioDeviceInfo.TYPE_BUILTIN_MIC: return "Built-in mic";
@@ -204,7 +283,11 @@ public class NativeBridge {
             case AudioDeviceInfo.TYPE_USB_HEADSET: return "USB headset mic";
             case AudioDeviceInfo.TYPE_USB_ACCESSORY: return "USB accessory";
             case AudioDeviceInfo.TYPE_BLUETOOTH_SCO: return "Bluetooth headset mic (call quality)";
-            case AudioDeviceInfo.TYPE_BLE_HEADSET: return "Bluetooth LE headset mic";
+            case AudioDeviceInfo.TYPE_BLE_HEADSET: return "Bluetooth LE headset";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP: return "Bluetooth earbuds (music)";
+            case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER: return "Phone speaker";
+            case AudioDeviceInfo.TYPE_BUILTIN_EARPIECE: return "Earpiece";
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES: return "Wired headphones";
             case AudioDeviceInfo.TYPE_TELEPHONY: return "Telephony";
             case AudioDeviceInfo.TYPE_FM_TUNER: return "FM tuner";
             case AudioDeviceInfo.TYPE_REMOTE_SUBMIX: return "Remote submix";
